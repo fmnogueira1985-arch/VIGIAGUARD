@@ -1,0 +1,6 @@
+{
+  "name": "VigiaGuard — Segurança Anti-Spyware Android",
+  "description": "Sistema avançado de detecção, monitoramento de privacidade, análise heurística de permissões, resposta a ameaças e monitoramento remoto seguro para Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
