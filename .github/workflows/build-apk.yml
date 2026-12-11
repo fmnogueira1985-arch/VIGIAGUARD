@@ -1,0 +1,62 @@
+name: Gerar APK Android (VigiaGuard)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+jobs:
+  build-apk:
+    name: Compilar APK de Instalação (Android)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Aceitar licenças do Android SDK
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Localizar pasta do projeto Android
+        run: |
+          if [ -f "android-app/settings.gradle.kts" ]; then
+            echo "ANDROID_DIR=android-app" >> "$GITHUB_ENV"
+          elif [ -f "settings.gradle.kts" ]; then
+            echo "ANDROID_DIR=." >> "$GITHUB_ENV"
+          elif [ -f "vigiaguard/android-app/settings.gradle.kts" ]; then
+            echo "ANDROID_DIR=vigiaguard/android-app" >> "$GITHUB_ENV"
+          else
+            echo "::error::Não foi encontrada a pasta android-app com o arquivo settings.gradle.kts. Confira se os arquivos extraídos foram enviados corretamente para o repositório."
+            exit 1
+          fi
+
+      - name: Configurar Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Compilar aplicativo Android (.apk)
+        working-directory: ${{ env.ANDROID_DIR }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Disponibilizar APK para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: vigiaguard-android-apk
+          path: ${{ env.ANDROID_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
