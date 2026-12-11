@@ -19,10 +19,21 @@ fun MainDashboardScreen(
     reports: List<ScoredAppReport>,
     overallScore: Int,
     isScanning: Boolean,
+    activeScanModeLabel: String,
+    lastScanSummary: String?,
+    scanError: String?,
+    hasUsageAccess: Boolean,
     onRunQuickScan: () -> Unit,
-    onRunFullScan: () -> Unit
+    onRunFullScan: () -> Unit,
+    onOpenUsageAccess: () -> Unit
 ) {
     val context = LocalContext.current
+    var showAllApps by remember { mutableStateOf(false) }
+
+    val suspiciousReports = remember(reports) {
+        reports.filter { it.riskLevel != RiskLevel.LOW }
+    }
+    val displayedReports = if (showAllApps) reports else suspiciousReports
 
     Scaffold(
         topBar = {
@@ -40,19 +51,43 @@ fun MainDashboardScreen(
         ) {
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
                             text = "Índice de Segurança: $overallScore / 100",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
+
+                        if (isScanning) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Text(
+                                text = "Executando $activeScanModeLabel nos aplicativos do celular...",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        } else if (lastScanSummary != null) {
+                            Text(
+                                text = lastScanSummary,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
+                        if (scanError != null) {
+                            Text(
+                                text = "Aviso na leitura: $scanError",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = onRunFullScan,
                                 enabled = !isScanning
                             ) {
-                                Text("Análise Completa")
+                                Text(if (isScanning) "Analisando..." else "Análise Completa")
                             }
                             OutlinedButton(
                                 onClick = onRunQuickScan,
@@ -65,7 +100,74 @@ fun MainDashboardScreen(
                 }
             }
 
-            items(reports.filter { it.riskLevel != RiskLevel.LOW }) { report ->
+            if (!hasUsageAccess) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Permissão opcional para análise mais profunda",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Ative o Acesso de Uso para o VigiaGuard enxergar quais aplicativos ficam ativos em segundo plano.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            OutlinedButton(onClick = onOpenUsageAccess) {
+                                Text("Liberar Acesso de Uso")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!isScanning && reports.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (showAllApps) {
+                                "Todos os aplicativos verificados (${reports.size})"
+                            } else {
+                                "Aplicativos em atenção (${suspiciousReports.size})"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TextButton(onClick = { showAllApps = !showAllApps }) {
+                            Text(if (showAllApps) "Ver só suspeitos" else "Ver todos (${reports.size})")
+                        }
+                    }
+                }
+            }
+
+            if (!isScanning && reports.isNotEmpty() && displayedReports.isEmpty()) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Nenhum aplicativo suspeito encontrado",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Foram verificados ${reports.size} aplicativo(s) no seu aparelho e todos ficaram com risco Baixo. Toque em \"Ver todos\" se quiser conferir a lista completa.",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+            }
+
+            items(displayedReports, key = { it.snapshot.packageName }) { report ->
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
@@ -78,11 +180,18 @@ fun MainDashboardScreen(
                             style = MaterialTheme.typography.bodySmall
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                        report.indicators.forEach { indicator ->
+                        if (report.indicators.isEmpty()) {
                             Text(
-                                text = "• ${indicator.title}",
-                                style = MaterialTheme.typography.bodyMedium
+                                text = "• Nenhum sinal de risco relevante encontrado.",
+                                style = MaterialTheme.typography.bodySmall
                             )
+                        } else {
+                            report.indicators.forEach { indicator ->
+                                Text(
+                                    text = "• ${indicator.title}",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -96,7 +205,7 @@ fun MainDashboardScreen(
                             ) {
                                 Text("Configurações do App")
                             }
-                            if (report.canUninstallDirectly) {
+                            if (report.canUninstallDirectly && report.riskLevel != RiskLevel.LOW) {
                                 Button(
                                     onClick = {
                                         RemediationNavigator.requestSystemUninstall(

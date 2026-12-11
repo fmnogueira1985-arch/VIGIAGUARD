@@ -18,25 +18,29 @@ class SecurityMonitorWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val inspector = AndroidPackageInspector(applicationContext)
-        val engine = RiskScoringEngine()
+        return try {
+            val inspector = AndroidPackageInspector(applicationContext)
+            val engine = RiskScoringEngine()
 
-        val snapshots = inspector.inspectInstalledApplications(includeSystemApps = false)
-        val reports = snapshots.map { engine.evaluate(it) }
+            val snapshots = inspector.inspectInstalledApplications(includePrivilegedSystemApps = false)
+            val reports = snapshots.map { engine.evaluate(it) }
 
-        val criticalCount = reports.count { it.riskLevel == RiskLevel.CRITICAL }
-        val highCount = reports.count { it.riskLevel == RiskLevel.HIGH }
+            val criticalCount = reports.count { it.riskLevel == RiskLevel.CRITICAL }
+            val highCount = reports.count { it.riskLevel == RiskLevel.HIGH }
 
-        if (criticalCount > 0 || highCount > 0) {
-            // Dispara notificação local de alerta com transparência para o proprietário
-            NotificationHelper.notifyThreatSummary(
-                context = applicationContext,
-                criticalCount = criticalCount,
-                highCount = highCount
-            )
+            if (criticalCount > 0 || highCount > 0) {
+                // Dispara notificação local de alerta com transparência para o proprietário
+                NotificationHelper.notifyThreatSummary(
+                    context = applicationContext,
+                    criticalCount = criticalCount,
+                    highCount = highCount
+                )
+            }
+
+            Result.success()
+        } catch (_: Exception) {
+            Result.retry()
         }
-
-        return Result.success()
     }
 
     companion object {

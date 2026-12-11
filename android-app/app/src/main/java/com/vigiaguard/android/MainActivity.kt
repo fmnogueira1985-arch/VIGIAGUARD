@@ -99,6 +99,10 @@ class MainActivity : FragmentActivity() {
                 var remoteSignals by remember { mutableStateOf<List<RemoteControlSignal>>(emptyList()) }
                 var rootReport by remember { mutableStateOf<RootIntegrityReport?>(null) }
                 var isScanning by remember { mutableStateOf(false) }
+                var activeScanModeLabel by remember { mutableStateOf("Análise Completa") }
+                var lastScanSummary by remember { mutableStateOf<String?>(null) }
+                var scanError by remember { mutableStateOf<String?>(null) }
+                var hasUsageAccess by remember { mutableStateOf(inspector.hasUsageStatsPermission()) }
                 var overallScore by remember { mutableIntStateOf(100) }
                 var shielding by remember {
                     mutableStateOf(
@@ -108,32 +112,58 @@ class MainActivity : FragmentActivity() {
                     )
                 }
 
-                fun runFullAnalysis() {
+                fun runAnalysis(fullMode: Boolean) {
+                    if (isScanning) return
                     isScanning = true
+                    scanError = null
+                    activeScanModeLabel = if (fullMode) "Análise Completa" else "Análise Rápida"
                     lifecycleScope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            val snapshots = inspector.inspectInstalledApplications(includeSystemApps = false)
-                            val scored = snapshots.map { scorer.evaluate(it) }
-                                .sortedByDescending { it.riskScore }
-                            val signals = remoteDetector.detectActiveSignals(snapshots)
-                            val root = rootChecker.checkRootStatus()
-                            Triple(scored, signals, root)
+                        try {
+                            val result = withContext(Dispatchers.IO) {
+                                val snapshots = inspector.inspectInstalledApplications(
+                                    includePrivilegedSystemApps = fullMode
+                                )
+                                val scored = snapshots.map { scorer.evaluate(it) }
+                                    .sortedByDescending { it.riskScore }
+                                val signals = remoteDetector.detectActiveSignals(snapshots)
+                                val root = rootChecker.checkRootStatus()
+                                val usageGranted = inspector.hasUsageStatsPermission()
+                                Pair(Triple(scored, signals, root), usageGranted)
+                            }
+                            val (triple, usageGranted) = result
+                            reports = triple.first
+                            remoteSignals = triple.second
+                            rootReport = triple.third
+                            hasUsageAccess = usageGranted
+
+                            val criticalCount = reports.count { it.riskLevel == RiskLevel.CRITICAL }
+                            val highCount = reports.count { it.riskLevel == RiskLevel.HIGH }
+                            val moderateCount = reports.count { it.riskLevel == RiskLevel.MODERATE }
+                            val remotePenalty = if (remoteSignals.isNotEmpty()) 15 else 0
+                            val rootPenalty = if (rootReport?.isRooted == true) 30 else 0
+                            overallScore = (
+                                100 - criticalCount * 35 - highCount * 15 - moderateCount * 5 - remotePenalty - rootPenalty
+                            ).coerceIn(5, 100)
+
+                            shielding = shielding.copy(
+                                selfAdminLockEnabled = AppSelfShieldManager.isSelfAdminActive(this@MainActivity)
+                            )
+
+                            val timeNow = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale("pt", "BR"))
+                                .format(java.util.Date())
+                            lastScanSummary =
+                                "$activeScanModeLabel concluída às $timeNow · ${reports.size} app(s) analisado(s) · " +
+                                    "$criticalCount crítico(s), $highCount alto(s), $moderateCount moderado(s)"
+                        } catch (e: Exception) {
+                            scanError = e.localizedMessage ?: "Falha inesperada ao ler os aplicativos do aparelho."
+                        } finally {
+                            isScanning = false
                         }
-                        reports = result.first
-                        remoteSignals = result.second
-                        rootReport = result.third
-                        val criticalCount = reports.count { it.riskLevel == RiskLevel.CRITICAL }
-                        val highCount = reports.count { it.riskLevel == RiskLevel.HIGH }
-                        overallScore = (100 - criticalCount * 35 - highCount * 15).coerceIn(5, 100)
-                        shielding = shielding.copy(
-                            selfAdminLockEnabled = AppSelfShieldManager.isSelfAdminActive(this@MainActivity)
-                        )
-                        isScanning = false
                     }
                 }
 
                 LaunchedEffect(Unit) {
-                    runFullAnalysis()
+                    runAnalysis(fullMode = true)
                 }
 
                 Scaffold(
@@ -166,8 +196,15 @@ class MainActivity : FragmentActivity() {
                                 reports = reports,
                                 overallScore = overallScore,
                                 isScanning = isScanning,
-                                onRunQuickScan = { runFullAnalysis() },
-                                onRunFullScan = { runFullAnalysis() }
+                                activeScanModeLabel = activeScanModeLabel,
+                                lastScanSummary = lastScanSummary,
+                                scanError = scanError,
+                                hasUsageAccess = hasUsageAccess,
+                                onRunQuickScan = { runAnalysis(fullMode = false) },
+                                onRunFullScan = { runAnalysis(fullMode = true) },
+                                onOpenUsageAccess = {
+                                    startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                                }
                             )
                             1 -> RemoteAndRootTab(
                                 signals = remoteSignals,
@@ -216,7 +253,7 @@ class MainActivity : FragmentActivity() {
                                 onOpenUsageSettings = {
                                     startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
                                 },
-                                onRefresh = { runFullAnalysis() }
+                                onRefresh = { runAnalysis(fullMode = true) }
                             )
                             else -> ShieldingTab(
                                 shielding = shielding,
