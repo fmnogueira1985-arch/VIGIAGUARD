@@ -6,7 +6,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.view.View
 import android.view.WindowManager
 import androidx.biometric.BiometricManager
@@ -20,10 +22,9 @@ import java.security.MessageDigest
  * Gerenciador nativo de autoproteção (Blindagem do VigiaGuard):
  * 1. FLAG_SECURE: impede captura de tela, gravação e espelhamento da janela do app.
  * 2. filterTouchesWhenObscured: bloqueia cliques quando outro app coloca camada falsa por cima.
- * 3. BiometricPrompt (BIOMETRIC_STRONG | BIOMETRIC_WEAK | DEVICE_CREDENTIAL):
- *    suporta Reconhecimento Facial, Impressão Digital e PIN/Senha do aparelho.
- * 4. Trava opcional de Administrador do Dispositivo (impede desinstalação fácil por invasor,
- *    mas permite que o próprio dono desative com removeActiveAdmin após confirmar biometria).
+ * 3. BiometricPrompt compatível com Android 8 até 15 (Facial, Digital e PIN do aparelho).
+ * 4. Trava opcional de Administrador do Dispositivo usando ActivityResultLauncher
+ *    e tratamento de configurações restritas do Android 13+.
  */
 object AppSelfShieldManager {
 
@@ -44,20 +45,54 @@ object AppSelfShieldManager {
         rootView.filterTouchesWhenObscured = blockObscuredTouches
     }
 
+    private fun resolveSupportedAuthenticators(
+        context: Context,
+        allowFaceAndFingerprint: Boolean
+    ): Int? {
+        val manager = BiometricManager.from(context)
+        val candidates = mutableListOf<Int>()
+
+        if (allowFaceAndFingerprint) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                candidates += (
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    )
+            }
+            candidates += (
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                )
+        }
+        candidates += BiometricManager.Authenticators.DEVICE_CREDENTIAL
+
+        for (combo in candidates) {
+            if (manager.canAuthenticate(combo) == BiometricManager.BIOMETRIC_SUCCESS) {
+                return combo
+            }
+        }
+        return null
+    }
+
     fun getSupportedBiometricsSummary(context: Context): String {
         val manager = BiometricManager.from(context)
-        val authenticators =
+        val checkMask = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             BiometricManager.Authenticators.BIOMETRIC_STRONG or
                 BiometricManager.Authenticators.BIOMETRIC_WEAK or
                 BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        } else {
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        }
 
-        return when (manager.canAuthenticate(authenticators)) {
+        return when (manager.canAuthenticate(checkMask)) {
             BiometricManager.BIOMETRIC_SUCCESS ->
                 "Reconhecimento Facial, Digital e PIN do aparelho disponíveis"
             BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ->
-                "Nenhuma biometria cadastrada — usando PIN/Senha do aparelho"
+                "Nenhuma senha/biometria cadastrada no celular — cadastre um PIN nas configurações do aparelho"
             else ->
-                "Usando PIN interno do VigiaGuard"
+                "Biometria/PIN do aparelho indisponível neste momento"
         }
     }
 
@@ -69,6 +104,14 @@ object AppSelfShieldManager {
         onSuccess: () -> Unit,
         onFailure: (String) -> Unit
     ) {
+        val authenticators = resolveSupportedAuthenticators(activity, allowFaceAndFingerprint)
+        if (authenticators == null) {
+            onFailure(
+                "Seu aparelho ainda não tem senha/biometria configurada. Cadastre um PIN, Digital ou Rosto nas configurações do Android para usar esta trava."
+            )
+            return
+        }
+
         val executor = ContextCompat.getMainExecutor(activity)
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
@@ -87,53 +130,58 @@ object AppSelfShieldManager {
             }
         }
 
-        val authenticators = if (allowFaceAndFingerprint) {
-            // BIOMETRIC_WEAK garante suporte a desbloqueio facial na maioria dos Androids,
-            // junto com BIOMETRIC_STRONG (digital / facial 3D) e DEVICE_CREDENTIAL (PIN/Padrão).
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        } else {
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        try {
+            val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setAllowedAuthenticators(authenticators)
+                .build()
+
+            BiometricPrompt(activity, executor, callback).authenticate(promptInfo)
+        } catch (e: Exception) {
+            onFailure(e.localizedMessage ?: "Não foi possível abrir a confirmação biométrica neste aparelho.")
         }
-
-        val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(title)
-            .setSubtitle(subtitle)
-            .setAllowedAuthenticators(authenticators)
-            .build()
-
-        BiometricPrompt(activity, executor, callback).authenticate(promptInfo)
     }
 
     fun isSelfAdminActive(context: Context): Boolean {
-        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val adminComponent = ComponentName(context, VigiaDeviceAdminReceiver::class.java)
-        return dpm.isAdminActive(adminComponent)
+        return try {
+            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            val adminComponent = ComponentName(context, VigiaDeviceAdminReceiver::class.java)
+            dpm.isAdminActive(adminComponent)
+        } catch (_: Exception) {
+            false
+        }
     }
 
-    fun requestEnableSelfAdmin(context: Context) {
+    fun createEnableSelfAdminIntent(context: Context): Intent {
         val adminComponent = ComponentName(context, VigiaDeviceAdminReceiver::class.java)
-        val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+        return Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
             putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
             putExtra(
                 DevicePolicyManager.EXTRA_ADD_EXPLANATION,
                 "Protege o VigiaGuard contra desinstalação fácil por invasores. Você pode desativar esta trava a qualquer momento após confirmar sua identidade."
             )
+        }
+    }
+
+    fun openSelfAppDetailsForRestrictedSettings(context: Context) {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
     }
 
-    /**
-     * Como o receptor pertence ao próprio VigiaGuard, o Android permite
-     * que o dono desative essa trava diretamente após passar pelo BiometricPrompt.
-     */
-    fun disableSelfAdminByOwner(context: Context) {
-        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val adminComponent = ComponentName(context, VigiaDeviceAdminReceiver::class.java)
-        if (dpm.isAdminActive(adminComponent)) {
-            dpm.removeActiveAdmin(adminComponent)
+    fun disableSelfAdminByOwner(context: Context): Boolean {
+        return try {
+            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            val adminComponent = ComponentName(context, VigiaDeviceAdminReceiver::class.java)
+            if (dpm.isAdminActive(adminComponent)) {
+                dpm.removeActiveAdmin(adminComponent)
+            }
+            !dpm.isAdminActive(adminComponent)
+        } catch (_: Exception) {
+            false
         }
     }
 

@@ -13,7 +13,6 @@ import com.vigiaguard.android.domain.model.RiskLevel
 import com.vigiaguard.android.domain.model.ScoredAppReport
 import com.vigiaguard.android.ui.remediation.RemediationNavigator
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainDashboardScreen(
     reports: List<ScoredAppReport>,
@@ -35,20 +34,12 @@ fun MainDashboardScreen(
     }
     val displayedReports = if (showAllApps) reports else suspiciousReports
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("VigiaGuard", fontWeight = FontWeight.SemiBold) }
-            )
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(
@@ -229,6 +220,5 @@ fun MainDashboardScreen(
                     }
                 }
             }
-        }
     }
 }

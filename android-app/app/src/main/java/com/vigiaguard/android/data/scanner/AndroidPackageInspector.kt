@@ -167,7 +167,7 @@ class AndroidPackageInspector(private val context: Context) {
                 lastUpdateTimeMs = pkg.lastUpdateTime,
                 signingCertSha256 = computeCertSha256(pkg),
                 hasLauncherIcon = hasLauncher,
-                isSystemApp = isSystem && !isUpdatedSystem,
+                isSystemApp = isSystem,
                 isDeviceAdminActive = pkg.packageName in activeAdmins,
                 isAccessibilityEnabled = pkg.packageName in enabledA11yPackages,
                 isNotificationListenerActive = notifListeners.contains(pkg.packageName),
