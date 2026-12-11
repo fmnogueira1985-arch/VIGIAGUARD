@@ -22,23 +22,30 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Configurar Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Aceitar licenças do Android SDK
         run: |
-          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          ANDROID_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK" >> "$GITHUB_ENV"
+          SDK_BIN=""
+          if [ -x "$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDK_BIN="$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDK_BIN="$(find "$ANDROID_SDK" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          if [ -n "$SDK_BIN" ]; then
+            set +o pipefail
+            yes | "$SDK_BIN" --licenses > /dev/null || true
           fi
 
       - name: Localizar pasta do projeto Android
         run: |
-          if [ -f "android-app/settings.gradle.kts" ]; then
-            echo "ANDROID_DIR=android-app" >> "$GITHUB_ENV"
-          elif [ -f "settings.gradle.kts" ]; then
-            echo "ANDROID_DIR=." >> "$GITHUB_ENV"
-          elif [ -f "vigiaguard/android-app/settings.gradle.kts" ]; then
-            echo "ANDROID_DIR=vigiaguard/android-app" >> "$GITHUB_ENV"
+          SETTINGS_FILE="$(find . -maxdepth 5 -name 'settings.gradle.kts' -print -quit)"
+          if [ -n "$SETTINGS_FILE" ]; then
+            DIR="$(dirname "$SETTINGS_FILE")"
+            DIR="${DIR#./}"
+            echo "ANDROID_DIR=$DIR" >> "$GITHUB_ENV"
+            echo "Pasta Android localizada em: $DIR"
           else
             echo "::error::Não foi encontrada a pasta android-app com o arquivo settings.gradle.kts. Confira se os arquivos extraídos foram enviados corretamente para o repositório."
             exit 1
